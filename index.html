@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>FutureStep</title>
+
+<style>
+:root{color-scheme:dark}
+body{
+  margin:0;background:#070a10;height:100vh;
+  display:grid;grid-template-rows:auto 1fr;
+  font-family:system-ui;color:#c7d2fe;
+}
+header{
+  display:flex;justify-content:space-between;align-items:center;
+  padding:10px 14px;border-bottom:1px solid #1e2a3a;
+  background:rgba(7,10,16,.9)
+}
+.pill{
+  border:1px solid #1e2a3a;border-radius:999px;
+  padding:6px 10px;font-size:13px;
+  background:rgba(30,42,58,.25)
+}
+main{display:flex;align-items:center;justify-content:center}
+canvas{border:1px solid #1e2a3a;border-radius:16px}
+
+.overlay{
+  position:fixed;inset:0;
+  display:flex;align-items:center;justify-content:center;
+  background:rgba(0,0,0,.6);backdrop-filter:blur(6px)
+}
+.panel{
+  width:min(920px,94vw);
+  background:#070a10;border:1px solid #1e2a3a;
+  border-radius:22px;padding:18px
+}
+.grid{
+  display:grid;grid-template-columns:repeat(5,1fr);
+  gap:10px;margin-top:14px
+}
+.lvl{
+  padding:10px;border-radius:14px;
+  background:rgba(30,42,58,.25);
+  border:1px solid #1e2a3a;
+  cursor:pointer
+}
+.lvl.done{border-color:#22c55e}
+.lvl:hover{filter:brightness(1.15)}
+
+.selector{display:flex;gap:8px;margin-top:8px}
+.selector button{padding:6px 10px;border-radius:10px}
+
+@media(max-width:700px){
+  .grid{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="pill"><b>FutureStep</b> — jede Eingabe hat 1000ms Delay</div>
+  <div class="pill">← → springen • Shift dash • Esc Menü</div>
+</header>
+
+<main>
+  <canvas id="c" width="960" height="540"></canvas>
+</main>
+
+<!-- MENU -->
+<div id="menu" class="overlay">
+  <div class="panel">
+    <h2>FutureStep — Level Auswahl</h2>
+
+    <div>
+      <b>Skin</b>
+      <div class="selector">
+        <input type="color" id="color" value="#ffffff">
+        <button onclick="setShape('square')">■</button>
+        <button onclick="setShape('round')">▢</button>
+        <button onclick="setShape('circle')">●</button>
+        <button onclick="setShape('triangle')">▲</button>
+      </div>
+    </div>
+
+    <div class="grid" id="levels"></div>
+  </div>
+</div>
+
+<script>
+(()=>{
+
+/* ================= CONFIG ================= */
+const DELAY=1000, DT=1/60;
+const GRAV=1700, SPEED=260, JUMP=560;
+const DASH=720, DASH_T=.12, DASH_CD=.6;
+const W=960,H=540;
+
+/* ================= CANVAS ================= */
+const c=document.getElementById("c"),ctx=c.getContext("2d");
+
+/* ================= LEVEL DATA ================= */
+const LEVEL_COUNT=20;
+
+const BG_THEMES=[
+  ["#0f172a","#020617"],
+  ["#1e1b4b","#020617"],
+  ["#022c22","#020617"],
+  ["#2e1065","#020617"],
+  ["#3f0f0f","#020617"],
+  ["#312e81","#020617"],
+  ["#042f2e","#020617"],
+  ["#1c1917","#020617"],
+  ["#020617","#020617"],
+  ["#020617","#020617"],
+];
+
+function makeLevel(i){
+  const h=i%10;
+  return{
+    bg:BG_THEMES[h],
+    start:{x:80,y:420},
+    goal:{x:860,y:100+((i*37)%260),w:44,h:80},
+    platforms:[
+      {x:0,y:500,w:960,h:40},
+      {x:180,y:420-h*8,w:140,h:20},
+      {x:380,y:360+(i%2)*40,w:120,h:20},
+      {x:600,y:300-((i%3)*30),w:140,h:20},
+    ],
+    hazards:[
+      {x:300,y:480,w:80,h:20},
+      {x:520,y:480,w:80,h:20},
+      ...(i>9?[{x:420,y:260,w:160,h:16,vx:160}]:[])
+    ]
+  }
+}
+const LEVELS=Array.from({length:LEVEL_COUNT},(_,i)=>makeLevel(i));
+
+/* ================= STATE ================= */
+let progress=JSON.parse(localStorage.fs20||"["+Array(20).fill(false)+"]");
+let level=0,menu=true;
+let shape="square";
+
+const player={
+  x:0,y:0,w:28,h:28,
+  vx:0,vy:0,on:false,
+  dashT:0,cd:0,
+  color:"#fff"
+};
+
+let queue=[];
+
+/* ================= MENU ================= */
+const menuEl=document.getElementById("menu");
+const grid=document.getElementById("levels");
+
+window.setShape=s=>shape=s;
+
+function drawMenu(){
+  grid.innerHTML="";
+  for(let i=0;i<LEVEL_COUNT;i++){
+    const d=document.createElement("div");
+    d.className="lvl"+(progress[i]?" done":"");
+    d.innerHTML=`<b>Level ${i+1}</b><br><small>${progress[i]?"✓ geschafft":"offen"}</small>`;
+    d.onclick=()=>start(i);
+    grid.appendChild(d);
+  }
+}
+drawMenu();
+
+/* ================= INPUT ================= */
+function enqueue(a){queue.push({t:performance.now()+DELAY,a})}
+onkeydown=e=>{
+  if(e.key==="Escape"){menu=true;menuEl.style.display="flex"}
+  if(menu)return;
+  if(e.key==="ArrowUp")enqueue("JUMP");
+  if(e.key==="Shift")enqueue("DASH");
+  if(e.key==="ArrowLeft")enqueue("L");
+  if(e.key==="ArrowRight")enqueue("R");
+};
+document.getElementById("color").oninput=e=>player.color=e.target.value;
+
+/* ================= GAME ================= */
+function start(i){
+  level=i;
+  Object.assign(player,LEVELS[i].start,{vx:0,vy:0});
+  queue=[];menu=false;menuEl.style.display="none";
+}
+
+function drawPlayer(){
+  ctx.fillStyle=player.color;
+  ctx.beginPath();
+  if(shape==="square")ctx.rect(player.x,player.y,player.w,player.h);
+  if(shape==="round")ctx.roundRect(player.x,player.y,player.w,player.h,8);
+  if(shape==="circle")ctx.arc(player.x+14,player.y+14,14,0,Math.PI*2);
+  if(shape==="triangle"){
+    ctx.moveTo(player.x+14,player.y);
+    ctx.lineTo(player.x+28,player.y+28);
+    ctx.lineTo(player.x,player.y+28);
+    ctx.closePath();
+  }
+  ctx.fill();
+}
+
+/* ================= LOOP ================= */
+let last=performance.now();
+function loop(t){
+  const dt=Math.min(.05,(t-last)/1000);last=t;
+  const L=LEVELS[level];
+
+  // BG
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,L.bg[0]);
+  g.addColorStop(1,L.bg[1]);
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+
+  if(!menu){
+    queue=queue.filter(e=>{
+      if(e.t<=t){
+        if(e.a==="JUMP"&&player.on){player.vy=-JUMP}
+        if(e.a==="L")player.vx=-SPEED;
+        if(e.a==="R")player.vx=SPEED;
+        if(e.a==="DASH"&&player.cd<=0){
+          player.vx*=2;player.cd=DASH_CD
+        }
+        return false
+      }
+      return true
+    });
+
+    player.vy+=GRAV*dt;
+    player.y+=player.vy*dt;
+    player.x+=player.vx*dt;
+
+    if(player.y>420){player.y=420;player.vy=0;player.on=true}else player.on=false;
+    if(player.cd>0)player.cd-=dt;
+
+    for(const p of L.platforms)
+      if(player.x+28>p.x&&player.x<p.x+p.w&&player.y+28>p.y&&player.y<p.y+p.h)
+        Object.assign(player,L.start);
+
+    for(const h of L.hazards)
+      if(player.x+28>h.x&&player.x<h.x+h.w&&player.y+28>h.y&&player.y<h.y+h.h)
+        Object.assign(player,L.start);
+
+    if(player.x>820&&player.y<L.goal.y+80){
+      progress[level]=true;
+      localStorage.fs20=JSON.stringify(progress);
+      drawMenu();menu=true;menuEl.style.display="flex";
+    }
+
+    L.platforms.forEach(p=>{ctx.fillStyle="#334155";ctx.fillRect(p.x,p.y,p.w,p.h)});
+    L.hazards.forEach(h=>{ctx.fillStyle="#ef4444";ctx.fillRect(h.x,h.y,h.w,h.h)});
+    ctx.fillStyle="#22c55e";ctx.fillRect(L.goal.x,L.goal.y,L.goal.w,L.goal.h);
+
+    drawPlayer();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
